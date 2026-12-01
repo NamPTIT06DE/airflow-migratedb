@@ -103,9 +103,13 @@ def prepare_postgres(conn, cfg: dict[str, str]) -> None:
                 key_record VARCHAR(255) NOT NULL UNIQUE,
                 cccd VARCHAR(50) NOT NULL,
                 s3_uri TEXT NOT NULL,
+                row_id_oracle VARCHAR(20),
                 created_at TIMESTAMPTZ DEFAULT NOW()
             )
         """).format(schema, metadata),
+        sql.SQL("ALTER TABLE {}.{} ADD COLUMN IF NOT EXISTS row_id_oracle VARCHAR(30)").format(
+            schema, metadata
+        ),
         sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {}.{} (cccd)").format(
             sql.Identifier("idx_images_metadata_cccd"), schema, metadata
         ),

@@ -18,6 +18,7 @@ WORKER_IMAGE = os.getenv(
 # )
 NUM_WORKERS = int(os.getenv("MIGRATE_NUM_WORKERS", "3"))
 NUM_CHUNKS_PER_WORKER = int(os.getenv("MIGRATE_CHUNKS_PER_WORKER", "1"))
+MIN_SUCCESS_RATIO = 0.90
 
 
 # def _docker_worker_command() -> str:
@@ -182,14 +183,14 @@ def trigger_worker_migrate():
             f"Tỷ lệ thành công: {ratio_success:.2%} ({chunks_success}/{total_chunks})"
         )
 
-        if chunks_success == total_chunks:
-            print("Tất cả chunk thành công. Kích hoạt lần migrate tiếp theo!")
+        if ratio_success > MIN_SUCCESS_RATIO:
+            print("Tỷ lệ thành công vượt 90%. Kích hoạt lần migrate tiếp theo!")
             return True
 
         chunks_failed = total_chunks - chunks_success
         print(
-            f"Có {chunks_failed} chunk lỗi trong lần chạy hiện tại, "
-            "không trigger lần tiếp theo."
+            f"Có {chunks_failed} chunk lỗi trong lần chạy hiện tại; "
+            "tỷ lệ thành công chưa vượt 90%, không trigger lần tiếp theo."
         )
         return False
 

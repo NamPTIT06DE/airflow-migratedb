@@ -29,7 +29,7 @@ ORACLE_TABLES = [
 ]
 
 NUM_WORKERS_PER_TABLE = int(os.getenv("MIGRATE_WORKERS_PER_TABLE", "3"))
-NUM_CHUNKS_PER_WORKER = int(os.getenv("MIGRATE_CHUNKS_PER_WORKER", "1"))
+NUM_CHUNKS_PER_WORKER = int(os.getenv("MIGRATE_CHUNKS_PER_WORKER", "3"))
 MIN_TABLE_SUCCESS_RATIO = 0.90
 
 
@@ -171,6 +171,7 @@ def trigger_worker_migrate_multi_tables():
         all_chunks = []
         chunks_success = 0
         chunks_failed = 0
+        total_rows_fetched = 0
         total_rows_success = 0
         for worker_number, task_id in enumerate(worker_task_ids):
             raw_output = task_instance.xcom_pull(task_ids=task_id)
@@ -187,6 +188,7 @@ def trigger_worker_migrate_multi_tables():
                     "worker_id": worker_number,
                 }
                 status = chunk_detail.get("status", "UNKNOWN")
+                total_rows_fetched += int(chunk_detail.get("total_rows", 0) or 0)
                 rows = int(chunk_detail.get("total_rows_success", 0) or 0)
                 total_rows_success += rows
 
@@ -210,6 +212,7 @@ def trigger_worker_migrate_multi_tables():
             "total_chunks": len(all_chunks),
             "chunks_success": chunks_success,
             "chunks_failed": chunks_failed,
+            "total_rows_fetched": total_rows_fetched,
             "total_rows_success": total_rows_success,
             "chunks": all_chunks,
         }
@@ -221,6 +224,7 @@ def trigger_worker_migrate_multi_tables():
         print(f"Chunks thất bại    : {chunks_failed}")
         if summary["total_chunks"]:
             print(f"Tỷ lệ thành công   : {chunks_success / summary['total_chunks']:.2%}")
+        print(f"Rows đã fetch     : {total_rows_fetched}")
         print(f"Rows thành công    : {total_rows_success}")
         print(f"{'=' * 60}")
         return summary
@@ -279,10 +283,14 @@ def trigger_worker_migrate_multi_tables():
             "rows_uploaded": int(row[5]),
             "batch_summary": batch_summary,
         }
+        # Chỉ tính các chunk đã có kết quả. Chia cho tổng chunk sẽ khiến
+        # bảng lớn bị dừng ngay lượt đầu vì phần lớn vẫn còn PENDING.
+        table_summary["chunks_processed"] = (
+            table_summary["chunks_completed"] + table_summary["chunks_failed"]
+        )
         table_summary["success_ratio"] = (
-            table_summary["chunks_completed"] / table_summary["total_chunks"]
-            if table_summary["total_chunks"]
-            else 0.0
+            table_summary["chunks_completed"] / table_summary["chunks_processed"]
+            if table_summary["chunks_processed"] else 0.0
         )
 
         print(f"\n{'=' * 70}")
@@ -294,33 +302,30 @@ def trigger_worker_migrate_multi_tables():
         print(f"Chunks hoàn thành  : {table_summary['chunks_completed']}")
         print(f"Chunks thất bại    : {table_summary['chunks_failed']}")
         print(f"Chunks còn lại     : {table_summary['chunks_remaining']}")
-        print(f"Tỷ lệ thành công   : {table_summary['success_ratio']:.2%}")
-        print(f"Tổng rows          : {table_summary['total_rows']}")
+        print(
+            f"Tỷ lệ chunk đã xử lý: {table_summary['success_ratio']:.2%} "
+            f"({table_summary['chunks_completed']}/{table_summary['chunks_processed']})"
+        )
+        print(f"Rows đã fetch/chunk: {table_summary['total_rows']}")
         print(f"Rows đã upload     : {table_summary['rows_uploaded']}")
         print(f"{'=' * 70}")
         return table_summary
 
     @task
     def decide_next_run(table_summary: dict):
-        """Xử lý hết chunk của bảng rồi mới xét tỷ lệ để chuyển bảng."""
+        """Chỉ chạy tiếp khi tỷ lệ chunk đã xử lý vượt 90%."""
         current_index = table_summary["table_index"]
         table_name = table_summary["table_name"]
 
-        if table_summary["chunks_remaining"] > 0:
-            if table_summary["batch_summary"]["total_chunks"] == 0:
-                return {
-                    "continue": False,
-                    "reason": (
-                        f"Table {table_name} còn chunk nhưng worker không lấy "
-                        "được chunk nào; dừng để tránh lặp vô hạn."
-                    ),
-                }
+        if (
+            table_summary["chunks_remaining"] > 0
+            and table_summary["batch_summary"]["total_chunks"] == 0
+        ):
             return {
-                "continue": True,
-                "next_table_index": current_index,
+                "continue": False,
                 "reason": (
-                    f"Tiếp tục table {table_name}: còn "
-                    f"{table_summary['chunks_remaining']} chunk."
+                    f"Table {table_name} còn chunk nhưng worker không lấy "
+                    "được chunk nào; dừng để tránh lặp vô hạn."
                 ),
             }
 
@@ -333,8 +338,20 @@ def trigger_worker_migrate_multi_tables():
                 "reason": (
                     f"Tạm dừng table {table_name}: tỷ lệ thành công "
                     f"{table_summary['success_ratio']:.2%} "
-                    f"({table_summary['chunks_completed']}/{table_summary['total_chunks']}) "
+                    f"({table_summary['chunks_completed']}/{table_summary['chunks_processed']} "
+                    "chunk đã có kết quả) "
                     f"chưa vượt {MIN_TABLE_SUCCESS_RATIO:.0%}."
+                ),
+            }
+
+        if table_summary["chunks_remaining"] > 0:
+            return {
+                "continue": True,
+                "next_table_index": current_index,
+                "reason": (
+                    f"Tiếp tục table {table_name}: tỷ lệ thành công "
+                    f"{table_summary['success_ratio']:.2%}, còn "
+                    f"{table_summary['chunks_remaining']} chunk."
                 ),
             }
 
