@@ -1,45 +1,43 @@
 import os
-import shlex
+# import shlex
 from datetime import datetime
 
-from airflow.decorators import dag, task
-from airflow.operators.trigger_dagrun import TriggerDagRunOperator
-# from airflow.providers.docker.operators.docker import DockerOperator
-from airflow.providers.ssh.operators.ssh import SSHOperator
+from airflow.sdk import dag, task
+from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+from airflow.providers.docker.operators.docker import DockerOperator
+# from airflow.providers.ssh.operators.ssh import SSHOperator
 
 
 WORKER_IMAGE = os.getenv(
-    "MIGRATE_WORKER_IMAGE", "namnguyendevsonet/migrate-data:v2"
+    "MIGRATE_WORKER_IMAGE", "namnguyendevsonet/migrate-data:v3"
 )
-SSH_CONN_ID = os.getenv(
-    "DOCKER_HOST_SSH_CONN_ID", "docker_host_run_images"
-)
-WORKER_ENV_FILE = os.getenv(
-    "MIGRATE_WORKER_ENV_FILE",
-    "/home/nguyennam/SONET/airflow-migratedb/config/worker_migrate.env",
-)
+# SSH_CONN_ID = os.getenv("DOCKER_HOST_SSH_CONN_ID", "docker_host_run_images")
+# WORKER_ENV_FILE = os.getenv(
+#     "MIGRATE_WORKER_ENV_FILE",
+#     "/home/nguyennam/SONET/airflow-migratedb/config/worker_migrate.env",
+# )
 NUM_WORKERS = int(os.getenv("MIGRATE_NUM_WORKERS", "3"))
 NUM_CHUNKS_PER_WORKER = int(os.getenv("MIGRATE_CHUNKS_PER_WORKER", "1"))
 
 
-def _docker_worker_command() -> str:
-    """Chạy một worker bằng image có sẵn trên Docker host."""
-    return " ".join(
-        [
-            "docker run",
-            "--pull=never",
-            "--rm",
-            "--network",
-            "host",
-            "--add-host",
-            "host.docker.internal:host-gateway",
-            "--env-file",
-            shlex.quote(WORKER_ENV_FILE),
-            shlex.quote(WORKER_IMAGE),
-            "--nums_pull_chunk",
-            str(NUM_CHUNKS_PER_WORKER),
-        ]
-    )
+# def _docker_worker_command() -> str:
+#     """Chạy một worker bằng image có sẵn trên Docker host."""
+#     return " ".join(
+#         [
+#             "docker run",
+#             "--pull=never",
+#             "--rm",
+#             "--network",
+#             "host",
+#             "--add-host",
+#             "host.docker.internal:host-gateway",
+#             "--env-file",
+#             shlex.quote(WORKER_ENV_FILE),
+#             shlex.quote(WORKER_IMAGE),
+#             "--nums_pull_chunk",
+#             str(NUM_CHUNKS_PER_WORKER),
+#         ]
+#     )
 
 
 @dag(
@@ -52,33 +50,29 @@ def trigger_worker_migrate():
     workers = []
 
     for i in range(NUM_WORKERS):
-        # Phương án đang dùng: chạy image trên Docker host thông qua SSH.
-        worker_task = SSHOperator(
-            task_id=f"trigger_worker_migrate_{i}",
-            ssh_conn_id=SSH_CONN_ID,
-            command=_docker_worker_command(),
-            cmd_timeout=None,
-            get_pty=True,
-            do_xcom_push=True,
-        )
-
-        # Phương án DockerOperator:
-        # Khi chuyển sang phương án này, hãy comment khối SSHOperator phía trên,
-        # bỏ comment import DockerOperator và khối bên dưới.
-        # worker_task = DockerOperator(
+        # Phương án SSHOperator trước đây (giữ lại để có thể chuyển về):
+        # worker_task = SSHOperator(
         #     task_id=f"trigger_worker_migrate_{i}",
-        #     image=WORKER_IMAGE,
-        #     command=f"--nums_pull_chunk {NUM_CHUNKS_PER_WORKER}",
-        #     docker_url=os.getenv("DOCKER_URL", "unix:///var/run/docker.sock"),
-        #     network_mode="host",
-        #     extra_hosts={"host.docker.internal": "host-gateway"},
-        #     env_file="/opt/airflow/config/worker_migrate.env",
-        #     mount_tmp_dir=False,
-        #     auto_remove="force",
-        #     force_pull=False,
+        #     ssh_conn_id=SSH_CONN_ID,
+        #     command=_docker_worker_command(),
+        #     cmd_timeout=None,
+        #     get_pty=True,
         #     do_xcom_push=True,
-        #     xcom_all=False,
         # )
+
+        worker_task = DockerOperator(
+            task_id=f"trigger_worker_migrate_{i}",
+            image=WORKER_IMAGE,
+            command=f"--nums_pull_chunk {NUM_CHUNKS_PER_WORKER}",
+            docker_url="unix:///var/run/docker.sock",
+            network_mode="host",
+            env_file="/opt/airflow/config/worker_migrate.env",
+            mount_tmp_dir=False,
+            auto_remove="force",
+            force_pull=False,
+            do_xcom_push=True,
+            xcom_all=False,
+        )
 
         workers.append(worker_task)
 
@@ -105,8 +99,8 @@ def trigger_worker_migrate():
                 )
                 continue
 
-            # SSHOperator lưu stdout vào XCom dưới dạng Base64 khi Airflow tắt
-            # XCom pickling. Log task trên UI vẫn hiển thị dạng văn bản bình thường.
+            # DockerOperator trả về dòng log cuối (JSON từ worker).
+            # Giữ hỗ trợ Base64 nếu sau này chuyển lại sang SSHOperator.
             if isinstance(xcom_log, bytes):
                 xcom_log = xcom_log.decode("utf-8", errors="replace")
             elif isinstance(xcom_log, str):

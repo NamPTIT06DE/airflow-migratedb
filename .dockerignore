@@ -6,6 +6,9 @@ __pycache__/
 .git
 .gitignore
 logs/
+data_update/
+dags/
+plugins/
 data_incoming/
 schema_db/
 config/

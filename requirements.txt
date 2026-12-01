@@ -1,1 +1,8 @@
+oracledb==2.5.1
 psycopg2-binary==2.9.10
+boto3==1.40.25
+requests==2.34.2
+pandas==2.3.3
+SQLAlchemy==2.0.58
+astronomer-cosmos==1.16.0
+apache-airflow-providers-oracle==4.7.1
