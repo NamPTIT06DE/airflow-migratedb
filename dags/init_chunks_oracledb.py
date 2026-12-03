@@ -12,24 +12,15 @@ import psycopg2
 from airflow.sdk import dag, task
 from psycopg2 import sql
 from psycopg2.extras import execute_batch
+from migration_oracle_tables import ORACLE_TABLES
 
 
 LOG = logging.getLogger(__name__)
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "init_chunk_data.env"
 
-# Dùng chung danh sách bảng với DAG trigger_worker_migrate_multi_tables.
-ORACLE_TABLES = [
-    table_name.strip().upper()
-    for table_name in os.getenv(
-        "MIGRATE_ORACLE_TABLES", "IMAGES,IMAGES_ARCHIVE"
-    ).split(",")
-    if table_name.strip()
-]
-
-
 def validate_oracle_tables() -> None:
     if not ORACLE_TABLES:
-        raise ValueError("MIGRATE_ORACLE_TABLES không được để trống")
+        raise ValueError("ORACLE_TABLES không được để trống")
 
     seen = set()
     for table_name in ORACLE_TABLES:
@@ -37,7 +28,7 @@ def validate_oracle_tables() -> None:
             raise ValueError(f"Tên bảng Oracle không hợp lệ: {table_name!r}")
         if table_name in seen:
             raise ValueError(
-                f"Tên bảng bị lặp trong MIGRATE_ORACLE_TABLES: {table_name}"
+                f"Tên bảng bị lặp trong ORACLE_TABLES: {table_name}"
             )
         seen.add(table_name)
 

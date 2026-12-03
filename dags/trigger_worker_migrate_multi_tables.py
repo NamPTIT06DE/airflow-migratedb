@@ -8,9 +8,11 @@ from pathlib import Path
 
 import psycopg2
 from airflow.providers.docker.operators.docker import DockerOperator
+from docker.types import Mount
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import dag, task
 from psycopg2 import sql
+from migration_oracle_tables import ORACLE_TABLES
 
 
 DAG_ID = "trigger_worker_migrate_multi_tables"
@@ -19,23 +21,17 @@ WORKER_IMAGE = os.getenv(
 )
 WORKER_ENV_FILE = "/opt/airflow/config/worker_migrate.env"
 WORKER_ENV_TEMPLATE = "worker_migrate.env"
-
-ORACLE_TABLES = [
-    table_name.strip().upper()
-    for table_name in os.getenv(
-        "MIGRATE_ORACLE_TABLES", "IMAGES,IMAGES_ARCHIVE"
-    ).split(",")
-    if table_name.strip()
-]
+FAILED_LOGS_HOST_DIR = os.environ["MIGRATE_FAILED_LOGS_HOST_DIR"]
+FAILED_LOGS_CONTAINER_DIR = "/app/failed_records"
 
 NUM_WORKERS_PER_TABLE = int(os.getenv("MIGRATE_WORKERS_PER_TABLE", "3"))
-NUM_CHUNKS_PER_WORKER = int(os.getenv("MIGRATE_CHUNKS_PER_WORKER", "3"))
+NUM_CHUNKS_PER_WORKER = int(os.getenv("MIGRATE_CHUNKS_PER_WORKER", "4"))
 MIN_TABLE_SUCCESS_RATIO = 0.90
 
 
 def _validate_config() -> None:
     if not ORACLE_TABLES:
-        raise ValueError("MIGRATE_ORACLE_TABLES không được để trống")
+        raise ValueError("ORACLE_TABLES không được để trống")
     if NUM_WORKERS_PER_TABLE <= 0:
         raise ValueError("MIGRATE_WORKERS_PER_TABLE phải lớn hơn 0")
     if NUM_CHUNKS_PER_WORKER <= 0:
@@ -47,7 +43,7 @@ def _validate_config() -> None:
             raise ValueError(f"Tên bảng Oracle không hợp lệ: {table_name!r}")
         if table_name in seen:
             raise ValueError(
-                f"Tên bảng bị lặp trong MIGRATE_ORACLE_TABLES: {table_name}"
+                f"Tên bảng bị lặp trong ORACLE_TABLES: {table_name}"
             )
         seen.add(table_name)
 
@@ -386,6 +382,7 @@ def trigger_worker_migrate_multi_tables():
         worker = DockerOperator(
             task_id=task_id,
             image=WORKER_IMAGE,
+            user=f"{os.getenv('AIRFLOW_UID', '50000')}:0",
             command=f"--nums_pull_chunk {NUM_CHUNKS_PER_WORKER}",
             docker_url="unix:///var/run/docker.sock",
             network_mode="platform_default",
@@ -395,8 +392,16 @@ def trigger_worker_migrate_multi_tables():
                 "ORACLE_TABLE_NAME": (
                     "{{ ti.xcom_pull(task_ids='select_current_table')"
                     "['table_name'] }}"
-                )
+                ),
+                "MIGRATE_FAILED_LOGS_DIR": FAILED_LOGS_CONTAINER_DIR,
             },
+            mounts=[
+                Mount(
+                    source=FAILED_LOGS_HOST_DIR,
+                    target=FAILED_LOGS_CONTAINER_DIR,
+                    type="bind",
+                )
+            ],
             mount_tmp_dir=False,
             auto_remove="force",
             force_pull=False,

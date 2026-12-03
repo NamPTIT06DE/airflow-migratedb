@@ -5,6 +5,7 @@ from datetime import datetime
 from airflow.sdk import dag, task
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.docker.operators.docker import DockerOperator
+from docker.types import Mount
 # from airflow.providers.ssh.operators.ssh import SSHOperator
 
 
@@ -19,6 +20,8 @@ WORKER_IMAGE = os.getenv(
 NUM_WORKERS = int(os.getenv("MIGRATE_NUM_WORKERS", "3"))
 NUM_CHUNKS_PER_WORKER = int(os.getenv("MIGRATE_CHUNKS_PER_WORKER", "1"))
 MIN_SUCCESS_RATIO = 0.90
+FAILED_LOGS_HOST_DIR = os.environ["MIGRATE_FAILED_LOGS_HOST_DIR"]
+FAILED_LOGS_CONTAINER_DIR = "/app/failed_records"
 
 
 # def _docker_worker_command() -> str:
@@ -46,6 +49,7 @@ MIN_SUCCESS_RATIO = 0.90
     start_date=datetime(2023, 1, 1),
     schedule=None,
     catchup=False,
+    template_searchpath="/opt/airflow/config",
 )
 def trigger_worker_migrate():
     workers = []
@@ -64,10 +68,20 @@ def trigger_worker_migrate():
         worker_task = DockerOperator(
             task_id=f"trigger_worker_migrate_{i}",
             image=WORKER_IMAGE,
+            user=f"{os.getenv('AIRFLOW_UID', '50000')}:0",
             command=f"--nums_pull_chunk {NUM_CHUNKS_PER_WORKER}",
             docker_url="unix:///var/run/docker.sock",
-            network_mode="host",
-            env_file="/opt/airflow/config/worker_migrate.env",
+            network_mode="platform_default",
+            extra_hosts={"host.docker.internal": "host-gateway"},
+            env_file="worker_migrate.env",
+            environment={"MIGRATE_FAILED_LOGS_DIR": FAILED_LOGS_CONTAINER_DIR},
+            mounts=[
+                Mount(
+                    source=FAILED_LOGS_HOST_DIR,
+                    target=FAILED_LOGS_CONTAINER_DIR,
+                    type="bind",
+                )
+            ],
             mount_tmp_dir=False,
             auto_remove="force",
             force_pull=False,
